@@ -1,0 +1,7 @@
+venv/
+dataset/
+.env
+zoomlens_outputs/
+__pycache__/
+*.py[cod]
+.vscode
