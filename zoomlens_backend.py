@@ -13,12 +13,31 @@ from typing import Any
 import cv2
 import matplotlib
 import numpy as np
+import requests
 from dotenv import load_dotenv
 from PIL import Image, ImageOps
 
 PROJECT_DIR = Path(__file__).resolve().parent
 DEFAULT_NOTEBOOK_PATH = PROJECT_DIR / "ZoomLens.ipynb"
 DEFAULT_ENV_PATH = PROJECT_DIR / ".env"
+DEMO_DIR = PROJECT_DIR / "demo"
+
+VLM_PROVIDERS: dict[str, dict[str, Any]] = {
+    "groq": {
+        "label": "Groq",
+        "env_var": "GROQ_API_KEY",
+        "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+        "default_model": "qwen/qwen3.8-27b",
+        "min_interval_sec": 18.0,
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "env_var": "OPENROUTER_API_KEY",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "default_model": "openrouter/free",
+        "min_interval_sec": 4.0,
+    },
+}
 
 
 def _sync_streamlit_secrets() -> None:
@@ -43,7 +62,10 @@ def load_project_env(env_path: Path = DEFAULT_ENV_PATH) -> list[str]:
 
 
 def _sanitize_notebook_cell(source: str) -> str:
-    """Strips Colab/IPython shell magics so notebook code cells execute in standard Python."""
+    """Strips Colab magics and startup VLM ping blocks so notebook cells load safely without pre-set keys."""
+    ping_marker = "# --- Quick 1-second connectivity ping ---"
+    if ping_marker in source:
+        source = source.split(ping_marker, 1)[0]
     cleaned_lines = [
         line for line in source.splitlines() if not line.lstrip().startswith(("!", "%"))
     ]
@@ -108,3 +130,41 @@ def decode_uploaded_image(file_bytes: bytes) -> tuple[np.ndarray, Image.Image]:
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     img_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
     return img_bgr, pil_img
+
+
+def list_demo_images(demo_dir: Path = DEMO_DIR) -> list[Path]:
+    """Returns demo PNG/JPG images sorted numerically by filename stem when possible."""
+    if not demo_dir.exists():
+        return []
+    valid_exts = {".png", ".jpg", ".jpeg", ".webp"}
+    files = [p for p in demo_dir.iterdir() if p.is_file() and p.suffix.lower() in valid_exts]
+    return sorted(files, key=lambda p: (0, int(p.stem)) if p.stem.isdigit() else (1, p.stem))
+
+
+def resolve_vlm_credentials(provider: str, byok_key: str | None = None) -> tuple[str | None, str]:
+    """Resolves active API key (BYOK takes precedence over environment/secrets) and returns (key, source)."""
+    cleaned = (byok_key or "").strip()
+    if cleaned:
+        return cleaned, "BYOK (User Key)"
+    cfg = VLM_PROVIDERS.get(provider, VLM_PROVIDERS["groq"])
+    env_key = os.environ.get(cfg["env_var"], "").strip()
+    if env_key:
+        return env_key, f"Server ({cfg['env_var']})"
+    return None, "Not Configured"
+
+
+def build_vlm_client(provider: str, api_key: str, endpoint: str | None = None) -> dict[str, Any]:
+    """Constructs a Step-5 compatible VLM client session without mutating process-wide env vars."""
+    cfg = VLM_PROVIDERS.get(provider, VLM_PROVIDERS["groq"])
+    session = requests.Session()
+    session.headers.update(
+        {
+            "Authorization": f"Bearer {api_key.strip()}",
+            "Content-Type": "application/json",
+        }
+    )
+    return {
+        "provider": provider,
+        "endpoint": endpoint or cfg["endpoint"],
+        "session": session,
+    }
